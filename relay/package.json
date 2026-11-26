@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.18.0"},"description":"WebSocket relay for PhonePilot: pairs one agent phone with one controller phone per 6-digit room code and forwards frames + control messages. Stores nothing.","engines":{"node":">=20"},"main":"server.js","name":"phonepilot-relay","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
