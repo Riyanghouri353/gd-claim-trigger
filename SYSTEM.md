@@ -12,7 +12,7 @@ touches `app/agent/`, `app/api/agent/`, `lib/agent/`.)
 |---|---|---|
 | Trigger | cron-job.org → `GET /api/wake` every 10 min | Keep-alive + clock tick |
 | Scheduler | `lib/claim.ts` (`dueSlots`) | Slots due at/after `CLAIM_TIMES_UTC`; persisted in Supabase `claim_slots` |
-| Fee guard | `lib/fees.ts` (`checkFees`) | CELO top-up below `FEE_THRESHOLD_CELO` via faucet; verified, single-flight |
+| Fee guard | `lib/fees.ts` (`checkFees`) | CELO top-up below `FEE_THRESHOLD_CELO` via faucet; verified, single-flight; runs ONCE A DAY before the first slot only (faucet flags repeated asks as abuse) |
 | Gas monitor | `lib/gas.ts` (`checkGasLevels`) | RPC-only native balances for ALL chains; flags FUSE/XDC shortages |
 | Claim engine | `lib/runner.ts` (`runAllWallets`) | Bounded-parallel wallet×chain claims |
 | gd-claim client | `lib/gd.ts` (`gdCall`) | Timeout + jittered retries + circuit breaker for the endpoint |
@@ -27,10 +27,12 @@ touches `app/agent/`, `app/api/agent/`, `lib/agent/`.)
 1. cron-job.org hits `/api/wake` every 10 min.
 2. The first tick at/after each time in `CLAIM_TIMES_UTC` (e.g. `14:00,18:00,22:00`) with that
    slot due starts `runAllWallets()` **in the background**; the tick responds immediately.
-3. **Phase 1 — fee guard + gas monitor (concurrent, neither fatal):** each wallet's CELO
-   balance is checked; below `0.15` CELO → `fundGas` via the GoodDollar faucet (address-only),
-   wait 30s, re-check (twice) — a top-up only counts when the balance actually rises. The gas
-   monitor reads all-chain native balances via RPC and flags shortages.
+3. **Phase 1 — fee guard + gas monitor (concurrent, neither fatal):** the fee guard runs
+   ONCE A DAY, before the first slot only (other runs skip it — the faucet flags repeated
+   asks as abuse); when it runs, each wallet's CELO balance is checked; below `0.15` CELO →
+   `fundGas` via the GoodDollar faucet (address-only), wait 30s, re-check (twice) — a top-up
+   only counts when the balance actually rises. The gas monitor reads all-chain native
+   balances via RPC and flags shortages.
 4. **Phase 2 — claims:** per wallet × chain: `status` → `blocked` if not whitelisted
    (verification lost — needs GoodID re-verification, never a silent skip) → skip if no
    entitlement → fund gas if short (CELO faucet, re-check twice) → `claim`. Bounded pool of 6.

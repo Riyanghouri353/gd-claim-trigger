@@ -20,6 +20,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'a run is already in progress' }, { status: 409 });
   }
   const due = await dueSlots(new Date());
-  runAllWallets(due).catch((err) => console.error('manual claim run failed:', err));
+  runAllWallets(due, { manual: true }).catch((err) => console.error('manual claim run failed:', err));
   return NextResponse.json({ ok: true, started: true, dueSlots: due, time: new Date().toISOString() });
 }

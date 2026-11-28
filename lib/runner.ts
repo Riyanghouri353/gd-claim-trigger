@@ -1,7 +1,10 @@
 // Parallel claim engine — talks to the gd-claim function DIRECTLY.
 // Three phases per run:
-//   1. Fee guard (lib/fees.ts): CELO balance check per wallet; below
-//      FEE_THRESHOLD_CELO (default 0.25) → fundGas via the GoodDollar faucet.
+//   1. Fee guard (lib/fees.ts): ONCE A DAY, before the first slot — CELO
+//      balance check per wallet; below FEE_THRESHOLD_CELO (live 0.15) →
+//      fundGas via the GoodDollar faucet. Asking on every run (up to
+//      9x/day) got wallets flagged "faucet multi abuse", so the other
+//      two daily runs skip it (see shouldRunFeeGuard).
 //   1b. Gas monitor (lib/gas.ts): RPC-only native-balance check for ALL
 //      chains — reports FUSE/XDC shortages the faucet can't fix.
 //   2. Claims per wallet × chain (per the gd-claim API contract):
@@ -18,8 +21,8 @@ import { addressFromPrivateKey, getWallets, type WalletConfig } from './wallets'
 import { checkFees, getLastFeeCheck, type FeeCheckResult } from './fees';
 import { checkGasLevels, getLastGasCheck, type GasCheckResult } from './gas';
 import { gdCall } from './gd';
-import { recordSlotOutcome } from './claim';
-import { recordRun } from './history';
+import { getClaimTimes, recordSlotOutcome } from './claim';
+import { getRunHistory, recordRun } from './history';
 import { alertRunCrashed, maybeAlertRunFailures } from './alerts';
 import { pMap, sleep } from './limits';
 
@@ -166,10 +169,59 @@ export function isRunning(): boolean {
   return true;
 }
 
+/** Pure: does this run cover today's first claim slot? Slot keys are
+ * "YYYY-MM-DDTHH:MM" (UTC); the first slot is the earliest time in
+ * CLAIM_TIMES_UTC (14:00). Note: dueSlotKeys alone can't tell a manual
+ * run from a scheduled one — /api/trigger passes the currently due
+ * slots too — so manual runs are flagged via opts.manual instead. */
+export function coversFirstSlotToday(dueSlotKeys: string[], now = new Date()): boolean {
+  if (dueSlotKeys.length === 0) return false;
+  const first = getClaimTimes()[0];
+  const today = now.toISOString().slice(0, 10);
+  return dueSlotKeys.some((k) => k === `${today}T${first}`);
+}
+
+/**
+ * Fee guard runs once a day, before the day's first claim run.
+ * The faucet flags repeated top-up asks as abuse ("faucet multi abuse")
+ * and rate-limits them, so the old behaviour — asking at the start of
+ * every run, up to 3 slots x 3 attempts = 9x/day, usually topping up
+ * nothing — was pure waste that got wallets flagged.
+ *
+ * Rules:
+ * - Manual runs (opts.manual, dashboard button) always run the guard:
+ *   explicit action.
+ * - Scheduled runs run it only on the day's first slot (14:00 UTC),
+ *   and only if no fee check has completed yet today (UTC).
+ * - "Already ran" is checked in memory first, then in persisted run
+ *   history (survives restarts). A check that failed doesn't count,
+ *   so the next eligible run retries it; unreadable history fails open
+ *   and runs the guard (old behaviour, never a missed top-up).
+ */
+async function shouldRunFeeGuard(dueSlotKeys: string[], manual = false): Promise<boolean> {
+  if (manual) return true; // manual run — explicit
+  if (!coversFirstSlotToday(dueSlotKeys)) return false;
+  const today = new Date().toISOString().slice(0, 10);
+  const last = getLastFeeCheck();
+  if (last && last.checkedAt.slice(0, 10) === today) return false;
+  try {
+    const recent = await getRunHistory(5);
+    if (recent.some((r) => r.feeSummary && r.startedAt.slice(0, 10) === today)) return false;
+  } catch {
+    // History unreadable: fail open, run the guard.
+  }
+  return true;
+}
+
 /** Run the full cycle (fee guard + gas monitor + claims).
  *  dueSlotKeys: the schedule slots this run satisfies — recorded with
- *  their outcome; only zero-failure runs (or exhausted slots) complete. */
-export async function runAllWallets(dueSlotKeys: string[] = []): Promise<RunResult> {
+ *  their outcome; only zero-failure runs (or exhausted slots) complete.
+ *  opts.manual: dashboard-triggered run — the fee guard always runs
+ *  (explicit action); scheduled runs gate it to once a day. */
+export async function runAllWallets(
+  dueSlotKeys: string[] = [],
+  opts: { manual?: boolean } = {},
+): Promise<RunResult> {
   if (isRunning()) {
     if (!lastRun) throw new Error('a run is already in progress');
     return lastRun;
@@ -182,7 +234,9 @@ export async function runAllWallets(dueSlotKeys: string[] = []): Promise<RunResu
   try {
     const wallets = await getWallets();
     // Phase 1 — fee guard + gas monitor, concurrently. Neither is fatal:
-    // a guard failure must not block claims.
+    // a guard failure must not block claims. The fee guard runs at most
+    // once a day (see shouldRunFeeGuard); the gas monitor is RPC-only
+    // and runs every run.
     let feeResult: FeeCheckResult | null = null;
     let gasResult: GasCheckResult | null = null;
     if (wallets.length > 0) {
@@ -195,8 +249,15 @@ export async function runAllWallets(dueSlotKeys: string[] = []): Promise<RunResu
         }
         return { label: w.label, address, chains: w.chains };
       });
+      const runFeeGuard = await shouldRunFeeGuard(dueSlotKeys, opts.manual === true);
+      if (!runFeeGuard) {
+        console.log('fee guard: skipped — already ran today or this is not the first slot of the day');
+      }
+      const feePromise = runFeeGuard
+        ? checkFees(wallets)
+        : Promise.resolve(null as FeeCheckResult | null);
       const [feeSettled, gasSettled] = await Promise.allSettled([
-        checkFees(wallets),
+        feePromise,
         checkGasLevels(gasInputs),
       ]);
       if (feeSettled.status === 'fulfilled') feeResult = feeSettled.value;

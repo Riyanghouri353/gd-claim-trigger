@@ -1,8 +1,12 @@
 // Daily CELO fee guard — proactive gas top-ups.
-// At the start of every run, each wallet's CELO balance is checked via the
-// gd-claim `status` action. If it's below FEE_THRESHOLD_CELO (default 0.25),
-// a free top-up is requested from the GoodDollar faucet relay via `fundGas`
-// (address-only — no private key sent).
+// At the start of the day's FIRST claim run only (runner gates it to
+// once a day — see shouldRunFeeGuard in lib/runner.ts), each wallet's
+// CELO balance is checked via the gd-claim `status` action. If it's
+// below FEE_THRESHOLD_CELO (live 0.15), a free top-up is requested
+// from the GoodDollar faucet relay via `fundGas` (address-only — no
+// private key sent). The other two daily runs skip it: asking the
+// faucet on every run (up to 9x/day) got wallets flagged "faucet multi
+// abuse". Manual /api/fees checks always run — explicit admin action.
 //
 // Fixes (Nov 2026):
 // - Single-flight: concurrent callers (scheduled run + manual check) now
