@@ -39,7 +39,8 @@ export function getGasThresholds(): Record<string, number> {
     return Number.isFinite(v) && v > 0 ? v : fallback;
   };
   return {
-    // CELO: live claim cost ~0.194 (Nov 2026); 0.25 leaves one-claim headroom.
+    // CELO: follows getFeeThreshold() (live 0.15) — same value as the faucet
+    // threshold; live claim cost ~0.194, so 0.15–0.19 wallets are not flagged low.
     celo: getFeeThreshold(),
     // FUSE: observed claim needs 0.0047–0.0087; 0.01 covers them with margin.
     fuse: num(process.env.FEE_THRESHOLD_FUSE, 0.01),
